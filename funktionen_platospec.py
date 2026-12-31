@@ -12,7 +12,10 @@ from scipy.ndimage import gaussian_filter1d
 from self_improvement_alorithen import rvs_from_self_improved, self_improve
 
 
-def remove_cosmic_rays_1d(flux, threshold=4, window=3):
+
+
+
+def remove_cosmic_rays_1d(flux, threshold=2.5, window=3):
     """
     Entfernt Cosmic-Ray-Spikes aus einem einzelnen 1D-Spektrum 
     mittels Gradienten-Analyse und robustem MAD-Schwellenwert.
@@ -69,14 +72,16 @@ def voigt_pro(x, mu, sigma, gamma, F, A):
     return -F*voigt_profile(x-mu, sigma, gamma) + A
 
 
-
-
+def voigt_fwhm_from_params(sigma, gamma):
+    """Berechnet die Voigt-FWHM nach Olivero & Longbothum (1977) aus sigma und gamma."""
+    f_g = 2.0 * sigma * np.sqrt(2.0 * np.log(2.0))
+    f_l = 2.0 * gamma
+    return 0.5346 * f_l + np.sqrt(0.2166 * (f_l**2) + (f_g**2))
 
 
 def calculate_rv_with_ccf(
-    wave_obs, flux_obs, wave_synth, flux_synth, rv_max=2200, windows=None, fit = 'gauss', set_half_window = 90, bary1 = 0, bary2 = 0, synth = True):
+    wave_obs, flux_obs, wave_synth, flux_synth, rv_max=250, windows=None, fit = 'voigt', set_half_window = 90, bary1 = 0, bary2 = 0, synth = True, usePeak = False):
     """Berechnet die Radialgeschwindigkeit durch Kreuzkorrelation.
-    
     Parameters:
     -----------
     wave_obs, flux_obs : ndarray
@@ -85,7 +90,7 @@ def calculate_rv_with_ccf(
         Synthetisches Spektrum.
     rv_max : float
         Maximaler Suchbereich in km/s.
-    windows : list of tuples, optional
+    windows : liste von tuples, optional
         Liste von Wellenlängen-Intervallen [(min1, max1), (min2, max2), ...], 
         in denen die Kreuzkorrelation stattfinden soll.
     """
@@ -101,7 +106,7 @@ def calculate_rv_with_ccf(
         )
 
     # Schritt B: Logarithmisches Rebinning
-    npix = 50000
+    npix = 60000
     log_wave = np.linspace(np.log(w_min), np.log(w_max), npix)
     d_ln_lambda = log_wave[1] - log_wave[0]
     velocity_step = c_light * d_ln_lambda
@@ -114,13 +119,10 @@ def calculate_rv_with_ccf(
         np.exp(log_wave), wave_synth, flux_synth, left=1.0, right=1.0
     )
 
-    
-
-    
     # Schritt C: Kontinuum normalisieren
     f_obs_n = flux_obs_interp - 1.0
 
-    window_size = 501
+    window_size = 7101
 
     if synth == True:
         synth_continuum = medfilt(
@@ -132,7 +134,7 @@ def calculate_rv_with_ccf(
 
     else: f_synth_n = flux_synth_interp - 1.0 
         
-    # NEU: Maskierung für getrennte Bereiche anwenden
+    # Maskierung für getrennte Bereiche anwenden
     if windows is not None:
         # Erstelle ein Boolesches Array für das logarithmische Gitter
         valid_mask = np.zeros_like(log_wave, dtype=bool)
@@ -151,16 +153,15 @@ def calculate_rv_with_ccf(
 
     # Schritt D: Kreuzkorrelation berechnen
     ccf = correlate(f_obs_n, f_synth_n, mode="full", method="auto")
-    lags = np.arange(-len(f_obs_n) + 1, len(f_obs_n))
+    lags = correlation_lags(len(f_obs_n), len(f_synth_n), mode="full")
     shifts_km_s = lags * velocity_step
-
     # Auf Suchbereich begrenzen
     mask = np.abs(shifts_km_s) <= rv_max
     shifts_filtered = shifts_km_s[mask]
     ccf_filtered = ccf[mask]
     ccf_filtered = np.nan_to_num(ccf_filtered, nan=0.0, posinf=0.0, neginf=0.0)
 
-    # Schritt E: Sub-Pixel-Genauigkeit durch Gauß-Fit
+    # Schritt E: Sub-Pixel-Genauigkeit durch Voigt/Gauß-Fit
     peak_idx = np.argmax(ccf_filtered)
     half_window = set_half_window
     start_idx = max(0, peak_idx - half_window)
@@ -219,6 +220,8 @@ def calculate_rv_with_ccf(
                 popt = popt_voigt
                 pcov = pcov_voigt
                 rv_measured = popt[0]
+                if usePeak == True:
+                    rv_measured = shifts_filtered[peak_idx]
                 perr = np.sqrt(np.diag(pcov))
                 #print(perr)
                 rv_error = perr[0]
@@ -356,8 +359,33 @@ def correct_blaze(wave, flux, poly_order=4, n_iter=5, sigma_clip=2.5):
 
 
 
+# def solve_relative_rvs2(D, S):
+#     """D[i,j] = v_i - v_j. Nebenbedingung: sum(v) = 0, alle Punkte bekommen Fehler."""
+#     n = D.shape[0]
+#     A, y, sig = [], [], []
+#     for i in range(n):
+#         for j in range(i + 1, n):
+#             d = 0.5 * (D[i, j] - D[j, i])
+#             s = 0.5 * np.hypot(S[i, j], S[j, i])
+#             if not np.isfinite(d) or not np.isfinite(s) or s <= 0:
+#                 continue
+#             row = np.zeros(n); row[i] = 1.0; row[j] = -1.0
+#             A.append(row); y.append(d); sig.append(s)
+
+#     # Nebenbedingung sum(v) = 0 als sehr genaue "Messung"
+#     A.append(np.ones(n)); y.append(0.0); sig.append(1e-6)
+
+#     A, y, sig = np.array(A), np.array(y), np.array(sig)
+#     Aw, yw = A / sig[:, None], y / sig
+#     cov = np.linalg.inv(Aw.T @ Aw)
+#     v = cov @ Aw.T @ yw
+#     dof = max(len(y) - 1 - (n - 1), 1)          # Nebenbedingung zählt nicht als Messung
+#     chi2_red = np.sum((yw - Aw @ v)[:-1] ** 2) / dof
+#     err = np.sqrt(np.diag(cov)) * max(1.0, np.sqrt(chi2_red))
+#     return v, err, chi2_red
+
 def solve_relative_rvs(D, S):
-    """D[i,j] = v_i - v_j. Nebenbedingung: sum(v) = 0, alle Punkte bekommen Fehler."""
+    """D[i,j] = v_i - v_j. Lösung mit minimaler Norm, d.h. sum(v) = 0."""
     n = D.shape[0]
     A, y, sig = [], [], []
     for i in range(n):
@@ -369,29 +397,31 @@ def solve_relative_rvs(D, S):
             row = np.zeros(n); row[i] = 1.0; row[j] = -1.0
             A.append(row); y.append(d); sig.append(s)
 
-    # Nebenbedingung sum(v) = 0 als sehr genaue "Messung"
-    A.append(np.ones(n)); y.append(0.0); sig.append(1e-6)
-
     A, y, sig = np.array(A), np.array(y), np.array(sig)
     Aw, yw = A / sig[:, None], y / sig
-    cov = np.linalg.inv(Aw.T @ Aw)
-    v = cov @ Aw.T @ yw
-    dof = max(len(y) - 1 - (n - 1), 1)          # Nebenbedingung zählt nicht als Messung
-    chi2_red = np.sum((yw - Aw @ v)[:-1] ** 2) / dof
+
+    # Lösung mit kleinster Norm (hat automatisch sum(v) = 0)
+    v = np.linalg.lstsq(Aw, yw, rcond=None)[0]
+    v -= v.mean()          # Sicherheitsnetz gegen Rundungsfehler
+
+    # Kovarianz: Pseudoinverse, weil AwᵀAw singulär ist
+    cov = np.linalg.pinv(Aw.T @ Aw)
+
+    # Freiheitsgrade: m Messungen, n-1 freie Parameter
+    dof = max(len(y) - (n - 1), 1)
+    chi2_red = np.sum((yw - Aw @ v) ** 2) / dof
     err = np.sqrt(np.diag(cov)) * max(1.0, np.sqrt(chi2_red))
     return v, err, chi2_red
 
 
-
-
     
-def make_rel_rv_array(waves, fluxes, halfwindow = 20, showplot = True, bary = None, synth = False):
+def make_rel_rv_array(waves, fluxes, halfwindow = 20, showplot = True, bary = np.zeros(100), synth = False):
 
     n = len(waves)
     half_window = halfwindow
 
 
-    subdwarf_windows = [
+    subdwarf_windows_default = [
     (4085.0, 4120.0),  # H_delta
     (4320.0, 4360.0),  # H_gamma
     (4455.0, 4485.0),  # He I
@@ -400,7 +430,28 @@ def make_rel_rv_array(waves, fluxes, halfwindow = 20, showplot = True, bary = No
     (5860.0, 5890.0),  # He I (WICHTIG: Vor Na D bei 5890 stoppen!)
     (6545.0, 6580.0)   # H_alpha
 ]
-
+    
+    subdwarf_windows_test = [   #Diese gehen in die angezeigte CCF über (chile)
+        #(4093.0, 4120.0),  # H_delta
+        #(4332.0, 4360.0),  # H_gamma
+        #(4466.5, 4485.0),  # He I
+        (4682.0, 4693.0),#(4670, 4674),  # He II (falls sdO) oder Kontinuum-Anker
+        #(4852.0, 4875.0)  # H_beta
+        #(5860.0, 5890.0),  # He I (WICHTIG: Vor Na D bei 5890 stoppen!)
+        #(6550.0, 6575.0)   # H_alpha
+    ]
+    subdwarf_windows_test2 = [   #Diese gehen in die angezeigte CCF über (tautenburg)
+        #(4093.0, 4120.0),  # H_delta
+        (4332.0, 4360.0),  # H_gamma
+        (4466.5, 4485.0),  # He I
+        (4682.0, 4693.0),#(4670, 4674),  # He II (falls sdO) oder Kontinuum-Anker
+        (4852.0, 4875.0),  # H_beta
+        #(4550, 4555) # SiIII
+    
+    ]
+    
+    
+    subdwarf_windows = subdwarf_windows_test
     
     rv = [[0 for _ in range(len(waves))] for _ in range(len(waves))]
     err = [[0 for _ in range(len(waves))] for _ in range(len(waves))]
@@ -409,8 +460,6 @@ def make_rel_rv_array(waves, fluxes, halfwindow = 20, showplot = True, bary = No
     
     for i in range(n):
         for j in range(n):
-            
-        
             rv[i][j], err[i][j], x, y, popt = calculate_rv_with_ccf(
     waves[i], fluxes[i], waves[j], fluxes[j], windows= subdwarf_windows,
     fit='voigt', set_half_window=half_window,
