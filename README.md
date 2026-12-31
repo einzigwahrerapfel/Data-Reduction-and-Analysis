@@ -11,4 +11,4 @@ Für die Analyse der Hot Subdwarfs wurde die  Fuktion analyze_star() aus analyse
 
 Für die Tautenburg Objekte mussten zusätzlich die ICRS-Koordinaten des Sterns übergeben werden. In diesem Repositorium ist die Funktion für das Objekt TYC4454-1229-1 zu finden.
 
-Für die Analyse von TCrB wurde die analyse_objekt_tcrb... datei verwendet.
+Für die Analyse von TCrB wurde die analysis_tcrb.ipynb-Datei verwendet.
