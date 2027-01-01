@@ -627,3 +627,126 @@ def merge_orders(file_path, **kwargs):
     grouped = df.groupby(["wavelength"], as_index=False).apply(weighted_average, include_groups=False).reset_index()
     return grouped["wavelength"], grouped["weighted_flux"]
 
+
+
+
+#Für die PLATOSpec Spektren:
+
+from spectres import spectres
+import pandas as pd
+
+def gauss_poly(x, A, mu, sigma, a0):
+    return A * np.exp(-(x - mu) ** 2 / (2 * sigma ** 2)) + a0# + a1 * x + a2 * x ** 2
+
+def get_sorted_list_and_per(list1, per=True):
+    L = [(list1[i],i) for i in range(len(list1))]
+    L.sort()
+    sorted_list, permutation = zip(*L)
+    sorted_list = list(sorted_list)
+    if per == True:
+        return sorted_list, permutation
+    if per == False:
+        return sorted_list
+
+def sort_with_per(to_sort_list, permutation):
+    sorted_list = []
+    for index2 in permutation:
+        sorted_list.append(to_sort_list[index2])
+    return sorted_list
+
+
+def optimize_wavegrid(wave_complete, flux_intp, res):
+    wave_opt = []
+    for i in range(len(wave_complete)):
+        wave_opt.append(wave_complete[0]*((4*res+1)/(4*res-1))**i)
+    sorted_wave, per = get_sorted_list_and_per(wave_complete)
+    sorted_flux = sort_with_per(flux_intp, per)
+    
+    flux_opt = spectres(np.array(wave_opt), np.array(sorted_wave), np.array(sorted_flux), fill = 0, verbose=False)
+    wave_opt = np.array(wave_opt)
+    return wave_opt, flux_opt
+
+def calc_snr_pointwise(intensity, bin_size):
+    snr = np.ones(len(intensity))
+    for i in range(len(intensity)):
+        bin_slice = intensity[i:i + bin_size]
+        if np.std(bin_slice) != 0:
+            snr[i] = np.mean(bin_slice) / np.std(bin_slice)
+        else:
+            snr[i] = 0
+    return snr
+
+def group_average(group):
+    flux = np.array(group["flux"]) 
+    snr = np.where(np.array(group["snr"]) == 0, 0.01, np.array(group["snr"])*gauss_poly(group["index_in_order"], 0.1, group["len_of_order"]/2, group["len_of_order"]/20, 0))
+    return np.average(flux, weights = snr)
+
+def weighted_average(group):
+    # Berechne den gewichteten flux
+    weighted_flux = group_average(group)
+    
+    # Optional: Berechnung des gewichteten snr (oder andere Statistiken)
+    avg_snr = group['snr'].mean()
+    
+    return pd.Series({'weighted_flux': weighted_flux, 'avg_snr': avg_snr})
+
+def merge_plato_orders(datapath):
+    if 'combine' in datapath:
+        with fits.open(datapath) as hdul:
+            wave_raw = hdul[0].data[0]
+            flux_raw = hdul[0].data[1]
+    else:
+        #with fits.open(datapath) as hdul:
+         #   wave_raw = hdul[0].data
+          #  flux_raw = hdul['NFLUX'].data
+        wave_raw, flux_raw = combine_spectra(datapath, datapath)
+    
+    res = 70000
+
+    bin_size = 20
+    
+    wave_complete = []
+    for index, order_raw in enumerate(wave_raw):
+        wave_complete.extend(order_raw)
+    wave_complete = np.array(sorted(wave_complete))
+        
+    #print(wave_complete)
+    number_orders = len(wave_raw)
+    
+    wave_opt = [optimize_wavegrid(wave_complete, np.interp(wave_complete, wave_raw[i], flux_raw[i],  left = 0, right = 0), res)[0] for i in range(number_orders)]
+    flux_opt = [optimize_wavegrid(wave_complete, np.interp(wave_complete, wave_raw[i], flux_raw[i],  left = 0, right = 0), res)[1] for i in range(number_orders)]
+
+    for i in range(number_orders):
+        wave_opt[i] = wave_opt[i][flux_opt[i]!=0]
+        flux_opt[i] = flux_opt[i][flux_opt[i]!=0]
+        wave_opt[i] = wave_opt[i][1:-1]
+        flux_opt[i] = flux_opt[i][1:-1]
+    #print(wave_opt)
+
+    data = {
+        "wavelength": [],
+        "flux": [],
+        "snr": [],
+        "order_index": [],
+        "index_in_order": [],
+        "len_of_order": []
+    }
+   
+    for order_index, (order_wave, order_flux) in enumerate(zip(wave_opt, flux_opt)):
+        snr = calc_snr_pointwise(order_flux, bin_size)
+        data["wavelength"].extend(order_wave)
+        data["flux"].extend(order_flux)
+        data["snr"].extend(snr)
+        data["order_index"].extend([order_index] * len(order_wave))
+        data["index_in_order"].extend(list(range(len(order_wave))))
+        data["len_of_order"].extend([len(order_wave)] * len(order_wave))
+
+    df = pd.DataFrame(data)
+    flux_combined = []
+    wave_combined = []
+
+    grouped = df.groupby(["wavelength"], as_index=False).apply(weighted_average, include_groups=False).reset_index()
+    return grouped["wavelength"], grouped["weighted_flux"]
+
+
+
